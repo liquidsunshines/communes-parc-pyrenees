@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Les communes du Parc national des Pyrénées</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.16.0/dist/maplibre-gl.css">
+  <script src="https://unpkg.com/pmtiles@4.5.0/dist/pmtiles.js"></script>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; }
+    #map { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }
+    h1 {
+      position: absolute; top: 10px; left: 50px; right: 10px; margin: 0; pointer-events: none;
+      font-size: 15px; line-height: 1.3; text-shadow: 0 0 3px white, 0 0 3px white, 0 0 3px white;
+    }
+    #panneau {
+      position: absolute; left: 10px; bottom: 40px; max-width: 250px; max-height: calc(100% - 110px); overflow: auto;
+      background: white; padding: 6px 10px; border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+      font-size: 13px; line-height: 1.5;
+    }
+    #panneau summary { cursor: pointer; font-weight: bold; }
+    #panneau .titre { margin: 8px 0 2px; font-weight: bold; }
+    #panneau .note { margin: 2px 0; color: #555; font-size: 12px; }
+    #panneau label { display: block; }
+    .carre { display: inline-block; width: 14px; height: 12px; border: 1px solid #777; vertical-align: middle; margin-right: 4px; }
+    .trait { display: inline-block; width: 18px; vertical-align: middle; margin-right: 4px; }
+    #cercles { display: block; }
+    .fiche h2 { font-size: 15px; margin: 0 0 4px; }
+    .fiche table { border-collapse: collapse; font-size: 13px; }
+    .fiche td { padding: 1px 0; vertical-align: top; }
+    .fiche td:first-child { color: #555; padding-right: 8px; }
+    @media (max-width: 600px) {
+      h1 { font-size: 13px; }
+      #panneau { top: 48px; bottom: auto; left: 50px; right: 10px; max-width: none; max-height: 55%; font-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <h1>Les communes du Parc national des Pyrénées</h1>
+
+  <details id="panneau" open>
+    <summary>Légende</summary>
+
+    <p class="titre">Part du territoire communal en cœur de parc</p>
+    <span class="carre" style="background: #006d2c;"></span> 40 % et plus<br>
+    <span class="carre" style="background: #41ab5d;"></span> de 20 à 40 %<br>
+    <span class="carre" style="background: #a1d99b;"></span> moins de 20 %<br>
+    <span class="carre" style="background: #f2f0e6;"></span> 0 % : aire d'adhésion seule
+    <p class="note">69 communes, qui ont au moins 1 % de leur territoire dans le Parc.</p>
+
+    <p class="titre">Habitants (population municipale 2022)</p>
+    <svg id="cercles" width="150" height="70" aria-label="cercles de la légende"></svg>
+    <p class="note">La surface du cercle est proportionnelle au nombre d'habitants de toute la commune.</p>
+
+    <p class="titre">Limites</p>
+    <span class="trait" style="border-top: 2.5px solid #00441b;"></span> cœur du Parc<br>
+    <span class="trait" style="border-top: 2px dashed #238b45;"></span> aire d'adhésion
+  </details>
+
+  <script type="module">
+    import * as maplibregl from "https://unpkg.com/maplibre-gl@6.16.0/dist/maplibre-gl.mjs";
+
+    const COMMUNES = "Communes : IGN, ADMIN EXPRESS ; population : INSEE, population municipale 2022";
+    const DREAL = "Cœur et aire d'adhésion : DREAL Nouvelle-Aquitaine";
+
+    const protocole = new pmtiles.Protocol();
+    maplibregl.addProtocol("pmtiles", protocole.tile);
+
+    const telephone = window.matchMedia("(max-width: 600px)").matches;
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://data.geopf.fr/annexes/ressources/vectorTiles/styles/PLAN.IGN/standard.json",
+      attributionControl: { compact: true, customAttribution: "Plan IGN © IGN" },
+    });
+    map.fitBounds([[-0.74, 42.69], [0.37, 43.22]], {
+      animate: false,
+      padding: telephone ? { top: 90, bottom: 90, left: 10, right: 10 } : { top: 40, bottom: 30, left: 270, right: 40 },
+    });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
+    map.addControl(new maplibregl.ScaleControl(), "bottom-left");
+    window.map = map;
+
+    if (telephone) document.getElementById("panneau").open = false;
+
+    const K = { z1: 8, k1: 0.22, z2: 12, k2: 0.9 };
+    const rayon = ["interpolate", ["exponential", 2], ["zoom"],
+      K.z1, ["*", K.k1, ["sqrt", ["get", "population"]]],
+      K.z2, ["*", K.k2, ["sqrt", ["get", "population"]]]];
+    function coefficient(zoom) {
+      const z = Math.min(Math.max(zoom, K.z1), K.z2);
+      const t = (Math.pow(2, z - K.z1) - 1) / (Math.pow(2, K.z2 - K.z1) - 1);
+      return K.k1 + t * (K.k2 - K.k1);
+    }
+
+    const VALEURS = [5000, 1000, 100];
+    function legendeCercles() {
+      const k = coefficient(map.getZoom());
+      const rMax = k * Math.sqrt(VALEURS[0]);
+      const svg = document.getElementById("cercles");
+      const hauteur = Math.max(2 * rMax + 4, 3 * 13 + 4);
+      svg.setAttribute("height", hauteur);
+      const base = hauteur - 2;
+      let contenu = "";
+      let yEtiquette = -Infinity;
+      VALEURS.forEach((v) => {
+        const r = k * Math.sqrt(v);
+        const yHaut = base - 2 * r;
+        yEtiquette = Math.max(yHaut + 4, yEtiquette + 13, 10);
+        contenu += `<circle cx="${rMax + 2}" cy="${base - r}" r="${r}" fill="rgba(217,95,14,0.55)" stroke="#7f2704" stroke-width="1"/>`;
+        contenu += `<polyline points="${rMax + 2},${yHaut} ${2 * rMax + 8},${yHaut} ${2 * rMax + 12},${yEtiquette - 4}" fill="none" stroke="#777" stroke-width="0.6"/>`;
+        contenu += `<text x="${2 * rMax + 15}" y="${yEtiquette}" font-size="11">${v.toLocaleString("fr-FR")} hab.</text>`;
+      });
+      svg.setAttribute("width", 2 * rMax + 80);
+      svg.innerHTML = contenu;
+    }
+    map.on("zoom", legendeCercles);
+    legendeCercles();
+
+    function nombre(n, decimales = 0) {
+      return Number(n).toLocaleString("fr-FR", { minimumFractionDigits: decimales, maximumFractionDigits: decimales });
+    }
+
+    map.on("load", async () => {
+      for (const couche of map.getStyle().layers) {
+        if (couche.id.startsWith("limite zone naturelle")) map.setLayoutProperty(couche.id, "visibility", "none");
+      }
+
+      const couchesDuStyle = map.getStyle().layers;
+      let ecritures;
+      for (let i = couchesDuStyle.length - 1; i >= 0; i--) {
+        if (couchesDuStyle[i].type !== "symbol") break;
+        ecritures = couchesDuStyle[i].id;
+      }
+
+      map.addSource("parc", {
+        type: "vector",
+        url: "pmtiles://donnees/communes_parc.pmtiles",
+        attribution: COMMUNES + " ; " + DREAL,
+      });
+
+      map.addLayer({
+        id: "communes",
+        type: "fill",
+        source: "parc", "source-layer": "communes",
+        paint: {
+          "fill-color": [
+            "step", ["get", "part_coeur"],
+            "#f2f0e6",
+            0.05, "#a1d99b",
+            20, "#41ab5d",
+            40, "#006d2c",
+          ],
+          "fill-opacity": 0.7,
+        },
+      }, ecritures);
+      map.addLayer({
+        id: "communes-limites",
+        type: "line",
+        source: "parc", "source-layer": "communes",
+        paint: { "line-color": "#636363", "line-width": 0.6 },
+      }, ecritures);
+
+      map.addLayer({
+        id: "aire",
+        type: "line",
+        source: "parc", "source-layer": "aire",
+        paint: { "line-color": "#238b45", "line-width": 2, "line-dasharray": [3, 2] },
+      }, ecritures);
+      map.addLayer({
+        id: "coeur",
+        type: "line",
+        source: "parc", "source-layer": "coeur",
+        paint: { "line-color": "#00441b", "line-width": 2.5 },
+      }, ecritures);
+
+      map.addLayer({
+        id: "habitants",
+        type: "circle",
+        source: "parc", "source-layer": "points",
+        paint: {
+          "circle-radius": rayon,
+          "circle-color": "#d95f0e",
+          "circle-opacity": 0.55,
+          "circle-stroke-color": "#7f2704",
+          "circle-stroke-width": 1,
+        },
+      }, ecritures);
+
+      const fiche = new maplibregl.Popup({ maxWidth: "280px" });
+      map.on("click", (e) => {
+        const entites = map.queryRenderedFeatures(e.point, { layers: ["communes"] });
+        if (entites.length === 0) return;
+        const c = entites[0].properties;
+        const lignes = [
+          ["Département", c.departement],
+          ["Dans le Parc", c.statut],
+          ["Habitants", nombre(c.population) + " (au 1er janvier 2022)"],
+          ["Surface", nombre(c.surface_km2, 1) + " km²"],
+          ["Part dans le Parc", nombre(c.part_parc, 1) + " %"],
+          ["Part en cœur", c.part_coeur > 0 ? nombre(c.part_coeur, 1) + " % (" + nombre(c.coeur_km2, 1) + " km²)" : "0 %"],
+        ];
+        const html = '<div class="fiche"><h2></h2><table>'
+          + lignes.map(() => "<tr><td></td><td></td></tr>").join("")
+          + "</table></div>";
+        const div = document.createElement("div");
+        div.innerHTML = html;
+        div.querySelector("h2").textContent = c.nom;
+        div.querySelectorAll("tr").forEach((tr, i) => {
+          tr.children[0].textContent = lignes[i][0];
+          tr.children[1].textContent = lignes[i][1];
+        });
+        fiche.setLngLat(e.lngLat).setDOMContent(div).addTo(map);
+      });
+    });
+  </script>
+</body>
+</html>
